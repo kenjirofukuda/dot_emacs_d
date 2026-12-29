@@ -1398,7 +1398,102 @@ Lazarus のプロジェクトファイル（.lpi）があるディレクトリ�
   (define-key pascal-ts-mode-map (kbd "C-c C-a") #'kf:lazarus-register-unit-to-lpi))
 #+end_src
 
-** プロジェクトのAIコンテキストJSON生成
+** EmacsカラーテーマをLazarusに転用
+#+begin_src elisp :tangle yes
+;; GUID: kf202611-emacs-theme-to-lazarus-xml-v1
+(defun kf:color-to-lazarus-bgr-int (color-spec)
+  "Emacs の色名または #RRGGBB を Lazarus (TColor) の BGR 10進整数文字列に変換します。"
+  (let ((rgb (and (stringp color-spec)
+                  (not (string= color-spec "unspecified"))
+                  (color-values color-spec))))
+    (if (not rgb)
+        "clNone"
+      (let ((r (ash (nth 0 rgb) -8))
+            (g (ash (nth 1 rgb) -8))
+            (b (ash (nth 2 rgb) -8)))
+        (number-to-string (+ (ash b 16) (ash g 8) r))))))
+
+(defun kf:face-lazarus-attrs (face &optional fallback-fg fallback-bg)
+  "FACE から Lazarus XML 用の Background / Foreground / Style 属性文字列を生成します。"
+  (let* ((fg-raw (face-attribute face :foreground nil t))
+         (bg-raw (face-attribute face :background nil t))
+         (weight (face-attribute face :weight nil t))
+         (slant  (face-attribute face :slant nil t))
+         (fg (if (and (stringp fg-raw) (not (string= fg-raw "unspecified")))
+                 (kf:color-to-lazarus-bgr-int fg-raw)
+               fallback-fg))
+         (bg (if (and (stringp bg-raw) (not (string= bg-raw "unspecified")))
+                 (kf:color-to-lazarus-bgr-int bg-raw)
+               fallback-bg))
+         (bold-p (memq weight '(bold extra-bold ultra-bold semi-bold)))
+         (italic-p (memq slant '(italic oblique)))
+         (style (cond ((and bold-p italic-p) "fsBold,fsItalic")
+                      (bold-p "fsBold")
+                      (italic-p "fsItalic")
+                      (t nil))))
+    (concat
+     (when (and bg (not (string= bg "clNone"))) (format " Background=\"%s\"" bg))
+     (when (and fg (not (string= fg "clNone"))) (format " Foreground=\"%s\"" fg))
+     (when style (format " Style=\"%s\"" style)))))
+
+(defun kf:lazarus-build-scheme-xml (scheme-name)
+  "現在の Emacs フェイス設定から Lazarus userschemes 用の XML 文字列を構築します。"
+  (let* ((def-attrs (kf:face-lazarus-attrs 'default))
+         (sel-attrs (kf:face-lazarus-attrs 'region))
+         (cur-attrs (kf:face-lazarus-attrs 'hl-line))
+         (ln-attrs  (kf:face-lazarus-attrs 'line-number))
+         (kw-attrs  (kf:face-lazarus-attrs 'font-lock-keyword-face))
+         (str-attrs (kf:face-lazarus-attrs 'font-lock-string-face))
+         (cmt-attrs (kf:face-lazarus-attrs 'font-lock-comment-face))
+         (num-attrs (kf:face-lazarus-attrs 'font-lock-constant-face))
+         (tag       (format "Scheme%s" scheme-name)))
+    (mapconcat
+     #'identity
+     (list
+      "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+      "<CONFIG><Lazarus><ColorSchemes Version=\"11\">"
+      (format "<Names Count=\"1\"><Item1 Value=\"%s\"/></Names>" scheme-name)
+      (format "<Globals Version=\"11\"><%s>" tag)
+      (format "  <ahaDefault%s/>" def-attrs)
+      (format "  <ahaGutter%s/>" def-attrs)
+      (format "  <ahaLineNumber%s/>" ln-attrs)
+      (format "  <ahaTextBlock%s BackPriority=\"7000\" ForePriority=\"7000\"/>" sel-attrs)
+      (format "  <ahaLineHighlight%s BackPriority=\"500\"/>" cur-attrs)
+      (format "</%s></Globals>" tag)
+      (format "<LangObjectPascal Version=\"11\"><%s>" tag)
+      (format "  <Reserved_word%s/>" kw-attrs)
+      (format "  <String%s/>" str-attrs)
+      (format "  <Comment%s/>" cmt-attrs)
+      (format "  <Directive%s/>" cmt-attrs)
+      (format "  <IDE_Directive%s/>" cmt-attrs)
+      (format "  <Number%s/>" num-attrs)
+      (format "</%s></LangObjectPascal>" tag)
+      "</ColorSchemes></Lazarus></CONFIG>\n")
+     "\n")))
+
+(defun kf:export-theme-to-lazarus (&optional name)
+  "現在アクティブな Emacs カラーテーマを ~/.lazarus/userschemes/ に XML 出力します。"
+  (interactive
+   (list (read-string "Lazarus Scheme Name (英数字のみ): "
+                      (if custom-enabled-themes
+                          (replace-regexp-in-string
+                           (rx (not alnum)) ""
+                           (symbol-name (car custom-enabled-themes)))
+                        "EmacsCurrent"))))
+  (message "[GUID: kf:export-theme-to-lazarus-v20261130]")
+  (let* ((clean-name (replace-regexp-in-string (rx (not alnum)) "" name))
+         (scheme-name (if (string-empty-p clean-name) "EmacsCurrent" clean-name))
+         (dir (expand-file-name "~/.lazarus/userschemes"))
+         (out-file (expand-file-name (format "%s.xml" scheme-name) dir)))
+    (unless (file-directory-p dir)
+      (make-directory dir t))
+    (with-temp-file out-file
+      (insert (kf:lazarus-build-scheme-xml scheme-name)))
+    (message "Lazarus カラースキームを出力しました: %s" out-file)))
+
+#+end_src
+
+* プロジェクトのAIコンテキストJSON生成
 #+begin_src elisp :tangle yes
 ;; GUID: kf202611-repomix-project-runner
 (defun kf:repomix-project-root ()
@@ -1452,7 +1547,7 @@ Lazarus のプロジェクトファイル（.lpi）があるディレクトリ�
          (proj-name (file-name-nondirectory (directory-file-name default-directory)))
          (out-file (format "./repomix-%s.%s" proj-name fmt))
          (compile-command
-          (format "npx repomix@latest --style %s --top-files-len 40 -o %s"
+          (format "npx repomix@latest --style %s --top-files-len 200 -o %s"
                   fmt (shell-quote-argument out-file))))
     (kf:save-project-modified-buffers default-directory)
     (compile compile-command)))
