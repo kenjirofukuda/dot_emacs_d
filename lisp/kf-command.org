@@ -15,6 +15,7 @@ C-c C-c ;; が簡単かも
 * dired buffer list
 - https://qiita.com/zonkyy/items/35616785f9194ca00ec1
 #+begin_src elisp :tangle yes
+;; -*- lexical-binding: t; -*-
 (defun kf:dired-buffers ()
   (loop for buf in (buffer-list)
         for m = (with-current-buffer buf major-mode)

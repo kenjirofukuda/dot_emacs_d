@@ -1,4 +1,4 @@
-;;; fb-mode.el --- An Emacs major mode for the FreeBASIC programming language
+;;; fb-mode.el --- An Emacs major mode for the FreeBASIC programming language  -*- lexical-binding: t; -*-
 
 ;; Author:     Ralph Versteegen <rbversteegen@gmail.com>
 ;; Version:    1.1.2

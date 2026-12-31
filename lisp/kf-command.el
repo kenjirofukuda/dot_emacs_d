@@ -1,3 +1,4 @@
+;; -*- lexical-binding: t; -*-
 (defun kf:dired-buffers ()
   (loop for buf in (buffer-list)
         for m = (with-current-buffer buf major-mode)
