@@ -115,6 +115,33 @@ document.querySelectorAll(qclasses).forEach((el) => {
 ;; 【追記】ネイティブコンパイルの警告バッファを自動ポップアップさせない（無音化）
 (setq native-comp-async-report-warnings-errors 'silent)
 (setq warning-minimum-level :error)
+
+;; GUID: eol202612-prefer-lf-unix-everywhere
+;; ========================================================================
+;; 改行コード（LF / unix）の完全統一：Tangle出力・新規バッファ・*scratch* 対策
+;; ========================================================================
+(defun kf:setup-prefer-lf-coding-system ()
+  "Windows環境を含め、既存ファイルがCRLFでない限り、新規ファイル・Tangle出力・*scratch* の改行コードを常に LF (utf-8-unix) に固定します。"
+  (message "[GUID: kf:setup-prefer-lf-coding-system-v20261231]")
+
+  ;; 1. 新規作成ファイル・プロセス入出力・デフォルトエンコーディングの優先順位を UTF-8 (LF) に固定
+  (prefer-coding-system 'utf-8-unix)
+  (set-default-coding-systems 'utf-8-unix)
+  (setq-default buffer-file-coding-system 'utf-8-unix)
+
+  ;; 2. *scratch* バッファの改行コードを即座に LF (utf-8-unix) に変更
+  (when (get-buffer "*scratch*")
+    (with-current-buffer "*scratch*"
+      (set-buffer-file-coding-system 'utf-8-unix t)))
+
+  ;; 3. org-babel-tangle でファイル書き出しを行う際、常に LF (utf-8-unix) で保存させるアドバイス
+  (with-eval-after-load 'ob-tangle
+    (defun kf:org-babel-tangle-force-lf-advice (orig-fun &rest args)
+      (let ((coding-system-for-write 'utf-8-unix))
+        (apply orig-fun args)))
+    (advice-add 'org-babel-tangle :around #'kf:org-babel-tangle-force-lf-advice)))
+
+(kf:setup-prefer-lf-coding-system)
 #+end_src
 
 * 一時ファイルの設定変更
@@ -745,6 +772,15 @@ https://zenn.dev/ebang/articles/231106_emacs-markdown
   :bind (:map org-mode-map
 	      ("C-c c" . org-toggle-link-display)
 	      ("C-c a" . org-modern-mode)))
+
+;; GUID: om202612-org-modern-fold-stars
+(with-eval-after-load 'org-modern
+  (setq org-modern-fold-stars
+        '(("▶" . "▼")
+          ("▷" . "▽")
+          ("▸" . "▾")
+          ("▹" . "▿"))))
+
 #+end_src
 
 ** 日記
@@ -816,7 +852,7 @@ https://zenn.dev/ebang/articles/231106_emacs-markdown
     (setq org-plantuml-jar-path
           (cond ((file-exists-p debian-plantuml-jar) debian-plantuml-jar)
                 ((file-exists-p alternative-jar) alternative-jar)
-                t "/usr/share/plantuml/plantuml.jar")))
+                (t nil))))
 
   ;; デフォルトヘッダー引数の初期化
   (setq org-babel-default-header-args:plantuml
@@ -3192,7 +3228,7 @@ https://github.com/hlissner/emacs-pug-mode
 #+end_src
 * AI アシスタント情報
 
-#+begin_src elisp
+#+begin_src elisp :tangle yes
 ;; =====================================================================
 ;; Org-babel の安全確認プロンプトを一時的に無効化し、一括実行する設定
 ;; =====================================================================
@@ -3346,189 +3382,186 @@ https://github.com/hlissner/emacs-pug-mode
 * AI アシスタント連携（gptel）
 
 #+begin_src elisp :tangle yes
-;; ========================================================================
-;; 1. 【最優先実行】F9キーマップの生成と基本コマンド（g, s, m, v）の即時バインド
-;; ========================================================================
-;; パッケージがロードされる前であっても、F9 プレフィックスと配下の全キーは起動時に100%確定します。
-(defvar my/gptel-f9-keymap (make-sparse-keymap)
-  "F9プレフィックスから始まるgptel操作専用の安全なキーマップ。")
+  ;; ========================================================================
+  ;; 1. 【最優先実行】F9キーマップの生成と基本コマンド（g, s, m, v）の即時バインド
+  ;; ========================================================================
+  ;; パッケージがロードされる前であっても、F9 プレフィックスと配下の全キーは起動時に100%確定します。
+  (defvar my/gptel-f9-keymap (make-sparse-keymap)
+    "F9プレフィックスから始まるgptel操作専用の安全なキーマップ。")
 
-;; gptel 側の基本操作キー
-(define-key my/gptel-f9-keymap (kbd "g") 'gptel)        ; F9 g : チャットバッファ起動
-(define-key my/gptel-f9-keymap (kbd "s") 'gptel-send)   ; F9 s : 選択リージョンの送信
-(define-key my/gptel-f9-keymap (kbd "m") 'gptel-menu)   ; F9 m : コントロールメニュー
+  ;; gptel 側の基本操作キー
+  (define-key my/gptel-f9-keymap (kbd "g") 'gptel)        ; F9 g : チャットバッファ起動
+  (define-key my/gptel-f9-keymap (kbd "s") 'gptel-send)   ; F9 s : 選択リージョンの送信
+  (define-key my/gptel-f9-keymap (kbd "m") 'gptel-menu)   ; F9 m : コントロールメニュー
 
-;; 【本対策】画像挿入コマンド（v）の定義と、キーマップへの即時静的バインド
-(defun my/gptel-insert-clipboard-image-and-send ()
-  "Org-modeの見出し制約を完全にバイパスし、クリップボードのPNG画像をダイレクトにバッファへ挿入します。"
-  (interactive)
-  (if (derived-mode-p 'org-mode)
-      (let* ((temp-dir (file-name-as-directory my-temporary-dir))
-             ;; 一時保存するユニークな画像ファイル名を動的に生成
-             (img-name (format "clipboard_%s.png" (format-time-string "%Y%m%d_%H%M%S")))
-             (full-path (concat temp-dir img-name))
-             ;; デスクトップ環境に合わせて最適なコマンドを確定
-             (cmd (cond
-                   ((executable-find "wl-paste") (format "wl-paste -t image/png > %s" full-path))
-                   ((executable-find "xclip") (format "xclip -selection clipboard -t image/png -o > %s" full-path))
-                   (t nil))))
+  ;; 【本対策】画像挿入コマンド（v）の定義と、キーマップへの即時静的バインド
+  (defun my/gptel-insert-clipboard-image-and-send ()
+    "Org-modeの見出し制約を完全にバイパスし、クリップボードのPNG画像をダイレクトにバッファへ挿入します。"
+    (interactive)
+    (if (derived-mode-p 'org-mode)
+        (let* ((temp-dir (file-name-as-directory my-temporary-dir))
+               ;; 一時保存するユニークな画像ファイル名を動的に生成
+               (img-name (format "clipboard_%s.png" (format-time-string "%Y%m%d_%H%M%S")))
+               (full-path (concat temp-dir img-name))
+               ;; デスクトップ環境に合わせて最適なコマンドを確定
+               (cmd (cond
+                     ((executable-find "wl-paste") (format "wl-paste -t image/png > %s" full-path))
+                     ((executable-find "xclip") (format "xclip -selection clipboard -t image/png -o > %s" full-path))
+                     (t nil))))
 
-        ;; 1. ディレクトリの存在を念のため保証
-        (make-directory temp-dir t)
+          ;; 1. ディレクトリの存在を念のため保証
+          (make-directory temp-dir t)
 
-        ;; 2. クリップボードからのデータ抽出を実行
-        (if (and cmd (eq (shell-command cmd) 0))
-            (progn
-              ;; 3. 見出しチェックを完全に無視して、現在のカーソル位置にインラインリンクをダイレクト書き込み
-              (insert (format "[[file:%s]]\n" full-path))
-              ;; 4. 画像をその場でエディタ上にレンダリング表示させる
-              (org-display-inline-images)
-              ;; 5. 送信モデルを自動的に画像認識対応の 3.1 Pro モデルへシフト
-              (setq gptel-model 'gemini-3.1-pro-preview)
-              (message "クリップボードの画像を直接挿入し、モデルを3.1 Proに切り替えました。F9 s で送信可能です。"))
-          (message "エラー：クリップボードに有効な画像データが見つからないか、抽出に失敗しました。")))
-    (message "この操作は Org-mode のバッファでのみ実行可能です。")))
+          ;; 2. クリップボードからのデータ抽出を実行
+          (if (and cmd (eq (shell-command cmd) 0))
+              (progn
+                ;; 3. 見出しチェックを完全に無視して、現在のカーソル位置にインラインリンクをダイレクト書き込み
+                (insert (format "[[file:%s]]\n" full-path))
+                ;; 4. 画像をその場でエディタ上にレンダリング表示させる
+                (org-display-inline-images)
+                ;; 5. 送信モデルを自動的に画像認識対応の 3.1 Pro モデルへシフト
+                (setq gptel-model 'gemini-3.1-pro-preview)
+                (message "クリップボードの画像を直接挿入し、モデルを3.1 Proに切り替えました。F9 s で送信可能です。"))
+            (message "エラー：クリップボードに有効な画像データが見つからないか、抽出に失敗しました。")))
+      (message "この操作は Org-mode のバッファでのみ実行可能です。")))
 
 
-;; パッケージの遅延状態に関係なく、F9 v を即座に有効化
-(define-key my/gptel-f9-keymap (kbd "v") 'my/gptel-insert-clipboard-image-and-send)
+  ;; パッケージの遅延状態に関係なく、F9 v を即座に有効化
+  (define-key my/gptel-f9-keymap (kbd "v") 'my/gptel-insert-clipboard-image-and-send)
 
-;; グローバルマップの [f9] にこのプレフィックスマップを結合
-(define-key global-map [f9] my/gptel-f9-keymap)
+  ;; グローバルマップの [f9] にこのプレフィックスマップを結合
+  (define-key global-map [f9] my/gptel-f9-keymap)
 
-;; ========================================================================
-;; 2. パッケージ本体（gptel）の遅延ロード構成
-;; ========================================================================
-;; [GUID: my/gptel-init-rx-perfect-v20261028]
-;; バイトコンパイルの順序バグ(Issue #1576)を物理的に回避するため、コンパイルを一時停止します。
-;; バッファパース部分の正規表現は Profile 制約に基づき、すべて rx 構文へ完全リファクタリング。
-(use-package gptel
-  :straight (:host github :repo "karthink/gptel" :build (:not compile))
-  :commands (gptel gptel-send gptel-menu)
-  :init
-  ;; 無料枠保護のため、最速かつ制限の緩い「Flash-Lite」を初期モデルに指定
-  (setq gptel-model 'gemini-3.1-flash-lite)
+  ;; ========================================================================
+  ;; 2. パッケージ本体（gptel）の遅延ロード構成
+  ;; ========================================================================
+  ;; [GUID: my/gptel-init-rx-perfect-v20261028]
+  ;; バイトコンパイルの順序バグ(Issue #1576)を物理的に回避するため、コンパイルを一時停止します。
+  ;; バッファパース部分の正規表現は Profile 制約に基づき、すべて rx 構文へ完全リファクタリング。
+  (use-package gptel
+    :straight (:host github :repo "karthink/gptel" :build (:not compile))
+    :commands (gptel gptel-send gptel-menu)
+    :init
+    ;; 無料枠保護のため、最速かつ制限の緩い「Flash-Lite」を初期モデルに指定
+    (setq gptel-model 'gemini-3.1-flash-lite)
 
-  :config
-  (setq gptel-api-key-from-auth-source nil)
-  (setq gptel-default-mode 'org-mode)
+    :config
+    (setq gptel-api-key-from-auth-source nil)
+    (setq gptel-default-mode 'org-mode)
 
-  ;; [Markdown -> Org 自動変換変換フック]
-  (defun my/gptel-convert-md-to-org (beg end)
-    (save-excursion
-      ;; 1. 太字変換の rx 構文化: **text** -> *text*
-      (goto-char beg)
-      (while (re-search-forward
-              (rx "**"
-                  (group (not (any "* " "\n"))
-                         (zero-or-more (not (any "*" "\n")))
-                         (not (any "* " "\n")))
-                  "**")
-              end t)
-        (replace-match "*\\1*"))
+    ;; [Markdown -> Org 自動変換変換フック]
+    (defun my/gptel-convert-md-to-org (beg end)
+      (save-excursion
+        ;; 1. 太字変換の rx 構文化: **text** -> *text*
+        (goto-char beg)
+        (while (re-search-forward
+                (rx "**"
+                    (group (not (any "* " "\n"))
+                           (zero-or-more (not (any "*" "\n")))
+                           (not (any "* " "\n")))
+                    "**")
+                end t)
+          (replace-match "*\\1*"))
 
-      ;; 2. インラインコード変換の rx 構文化: `code` -> ~code~
-      (goto-char beg)
-      (while (re-search-forward
-              (rx "`" (group (one-or-more (not (any "`" "\n")))) "`")
-              end t)
-        (replace-match "~\\1~"))))
-  (add-hook 'gptel-post-response-functions #'my/gptel-convert-md-to-org)
+        ;; 2. インラインコード変換の rx 構文化: `code` -> ~code~
+        (goto-char beg)
+        (while (re-search-forward
+                (rx "`" (group (one-or-more (not (any "`" "\n")))) "`")
+                end t)
+          (replace-match "~\\1~"))))
+    (add-hook 'gptel-post-response-functions #'my/gptel-convert-md-to-org)
 
-  ;; [長文折り返しフック]
-  (add-hook 'gptel-post-stream-hook #'turn-on-visual-line-mode)
-  (defun my/gptel-buffer-setup-visualline ()
-    (turn-on-visual-line-mode)
-    (when (fboundp 'adaptive-wrap-prefix-mode) (adaptive-wrap-prefix-mode 1)))
-  (add-hook 'gptel-mode-hook #'my/gptel-buffer-setup-visualline)
+    ;; [長文折り返しフック]
+    (add-hook 'gptel-post-stream-hook #'turn-on-visual-line-mode)
+    (defun my/gptel-buffer-setup-visualline ()
+      (turn-on-visual-line-mode)
+      (when (fboundp 'adaptive-wrap-prefix-mode) (adaptive-wrap-prefix-mode 1)))
+    (add-hook 'gptel-mode-hook #'my/gptel-buffer-setup-visualline)
 
-  ;; [モデルリスト定義]
-  (let ((gemini-models-table
-         '((gemini-3.1-flash-lite  . (:description "Gemini 3.1 Flash-Lite (最速・軽量・常用推奨)" :mime-types ("text/plain")))
-           (gemini-3.1-pro-preview . (:description "Gemini 3.1 Pro Preview (最新フラグシップ・画像対応)" :mime-types ("text/plain")))
-           (gemini-3-pro-image     . (:description "Gemini 3 Pro (画像対応プロモデル)" :mime-types ("text/plain")))
-           (gemini-3-flash-preview . (:description "Gemini 3 Flash (標準高速モデル)" :mime-types ("text/plain"))))))
-    (gptel-make-gemini "Gemini" :key (lambda () (getenv "GEMINI_API_KEY")) :models gemini-models-table :stream t))
-  )
+    ;; [モデルリスト定義]
+    (let ((gemini-models-table
+           '((gemini-3.1-flash-lite  . (:description "Gemini 3.1 Flash-Lite (最速・軽量・常用推奨)" :mime-types ("text/plain")))
+             (gemini-3.1-pro-preview . (:description "Gemini 3.1 Pro Preview (最新フラグシップ・画像対応)" :mime-types ("text/plain")))
+             (gemini-3-pro-image     . (:description "Gemini 3 Pro (画像対応プロモデル)" :mime-types ("text/plain")))
+             (gemini-3-flash-preview . (:description "Gemini 3 Flash (標準高速モデル)" :mime-types ("text/plain"))))))
+      (gptel-make-gemini "Gemini" :key (lambda () (getenv "GEMINI_API_KEY")) :models gemini-models-table :stream t))
+    )
 
-;; ========================================================================
-;; Ollama ローカルバックエンド連携 (F9 g / F9 s でローカルAI駆動)
-;; ========================================================================
-(when (executable-find "ollama")
-  (gptel-make-ollama "Ollama"
-    :host "localhost:11434"
-    :stream t
-    :models '((qwen2.5:7b :description "Qwen 2.5 7B )")
-	      (qwen3-coder-next:latest :description "Qwen3 Coder Next")
-	      (qwen2.5-coder:7b :description "Qwen Coder 2.5 7B )")
-              (deepseek-r1:7b :description "DeepSeek R1 7B (Reasoningモデル)"))))
+  ;; ========================================================================
+  ;; Ollama ローカルバックエンド連携 (F9 g / F9 s でローカルAI駆動)
+  ;; ========================================================================
+  (when (executable-find "ollama")
+    (gptel-make-ollama "Ollama"
+      :host "localhost:11434"
+      :stream t
+      :models '((qwen2.5:7b :description "Qwen 2.5 7B )")
+  	      (qwen3-coder-next:latest :description "Qwen3 Coder Next")
+  	      (qwen2.5-coder:7b :description "Qwen Coder 2.5 7B )")
+                (deepseek-r1:7b :description "DeepSeek R1 7B (Reasoningモデル)"))))
 
-;; GUID: kf880d4f-9e2c-41f6-b8c3-a3d2f5b6c8fb
-;; ========================================================================
-;; gptel: 複数ファイルのプロパティ指定に対応した動的コンテキスト結合ロード（最新版対応）
-;; ========================================================================
-(defun my/gptel-inject-multiple-contexts-from-property (&rest _args)
-  "Orgプロパティから複数ファイルを読み込み、最新の gptel 変数構造に完全同期させます。"
-  (when (derived-mode-p 'org-mode)
-    (let ((raw-paths (org-entry-get (point) "gptel-context-file" t)))
-      (when (and raw-paths (not (string-empty-p raw-paths)))
-        (let ((path-list (split-string-and-unquote raw-paths))
-              (combined-content ""))
-          (with-temp-buffer
-            (dolist (path path-list)
-              (let ((expanded-path (expand-file-name path)))
-                (if (file-exists-p expanded-path)
-                    (progn
-                      (insert (format "\n--- [File Context: %s] ---\n" path))
-                      (insert-file-contents expanded-path)
-                      (goto-char (point-max)))
-                  (message "[gptel-context] 警告: ファイルが見つかりません: %s" path))))
-            (setq combined-content (buffer-string)))
+  ;; GUID: kf880d4f-9e2c-41f6-b8c3-a3d2f5b6c8fb
+  ;; ========================================================================
+  ;; gptel: 複数ファイルのプロパティ指定に対応した動的コンテキスト結合ロード（最新版対応）
+  ;; ========================================================================
+  (defun my/gptel-inject-multiple-contexts-from-property (&rest _args)
+    "Orgプロパティから複数ファイルを読み込み、最新の gptel 変数構造に完全同期させます。"
+    (when (derived-mode-p 'org-mode)
+      (let ((raw-paths (org-entry-get (point) "gptel-context-file" t)))
+        (when (and raw-paths (not (string-empty-p raw-paths)))
+          (let ((path-list (split-string-and-unquote raw-paths))
+                (combined-content ""))
+            (with-temp-buffer
+              (dolist (path path-list)
+                (let ((expanded-path (expand-file-name path)))
+                  (if (file-exists-p expanded-path)
+                      (progn
+                        (insert (format "\n--- [File Context: %s] ---\n" path))
+                        (insert-file-contents expanded-path)
+                        (goto-char (point-max)))
+                    (message "[gptel-context] 警告: ファイルが見つかりません: %s" path))))
+              (setq combined-content (buffer-string)))
 
-          ;; 最新の gptel 内部変数およびパブリック変数へ二重に強制注入
-          (unless (string-empty-p combined-content)
-            ;; 1. 最新の仕組み (gptel-system-prompt) をバッファローカルで固定
-            (setq-local gptel-system-prompt combined-content)
-            ;; 2. 旧・新の過渡期におけるメニュー（Transient）のバグを回避するため、内部キャッシュ変数も強制同期
-            (setq-local gptel--system-message combined-content)
-            (setq-local gptel-system-message combined-content)
-            (message "[gptel-context] プロパティから外部資料 %d 件をシステムプロンプトへ注入しました。" (length path-list))))))))
+            ;; 最新の gptel 内部変数およびパブリック変数へ二重に強制注入
+            (unless (string-empty-p combined-content)
+              ;; 1. 最新の仕組み (gptel-system-prompt) をバッファローカルで固定
+              (setq-local gptel-system-prompt combined-content)
+              ;; 2. 旧・新の過渡期におけるメニュー（Transient）のバグを回避するため、内部キャッシュ変数も強制同期
+              (setq-local gptel--system-message combined-content)
+              (setq-local gptel-system-message combined-content)
+              (message "[gptel-context] プロパティから外部資料 %d 件をシステムプロンプトへ注入しました。" (length path-list))))))))
 
-;; 過去の古いアドバイスとフックの登録を一度物理的に完全抹消
-(advice-remove 'gptel-menu #'my/gptel-inject-multiple-contexts-from-property)
-(advice-remove 'gptel-send #'my/gptel-inject-multiple-contexts-from-property)
-(remove-hook 'gptel-pre-response-hook 'my/gptel-load-multiple-contexts-from-property)
+  ;; 過去の古いアドバイスとフックの登録を一度物理的に完全抹消
+  (advice-remove 'gptel-menu #'my/gptel-inject-multiple-contexts-from-property)
+  (advice-remove 'gptel-send #'my/gptel-inject-multiple-contexts-from-property)
+  (remove-hook 'gptel-pre-response-hook 'my/gptel-load-multiple-contexts-from-property)
 
-;; 【確実なフック】メニュー展開時と送信処理時の両方の直前に、最新変数をバインドする
-(advice-add 'gptel-menu :before #'my/gptel-inject-multiple-contexts-from-property)
-(advice-add 'gptel-send :before #'my/gptel-inject-multiple-contexts-from-property)
-;; GUID: od202610-8f5a-496a-b2c4-a3d1f5b6c8f4
-;; ========================================================================
-;; 3. 【修正版】画像処理バックエンド（org-download）の構成
-;; ========================================================================
-(use-package org-download
-  :after org
-  :config
-  (message "[GUID: org-download-init-v20261028-perfect]")
-
-  ;; ユーザー環境の my-temporary-dir 変数から動的に一時領域のパスをセット
-  (setq org-download-image-dir my-temporary-dir)
-
-  ;; 【根本対策】共通判定ロジックを活用し、再スクショ（クロスカーソル）の余地を物理的に抹消
-  ;; クリップボードからデータを「取り出す」だけのコマンドのみを遅延バインドします。
-  (let ((base-img-cmd (kf:get-clipboard-command-by-type 'image)))
-    (if base-img-cmd
-        ;; 取得した生のコマンドに、org-downloadが要求するファイルパス出力（ > %s）を結合
-        (setq org-download-screenshot-method (concat base-img-cmd " > %s"))
-
-      ;; 万が一クリップボード画像コマンドが特定できない環境の場合の安全なフォールバック
-      (setq org-download-screenshot-method
-            (cond
-             ((executable-find "wl-paste") "wl-paste -t image/png > %s")
-             ((executable-find "xclip") "xclip -selection clipboard -t image/png -o > %s")
-             (t (error "エラー：現在の環境に適したクリップボード転送コマンドが利用できません。"))))))
-  )
-
+  ;; 【確実なフック】メニュー展開時と送信処理時の両方の直前に、最新変数をバインドする
+  (advice-add 'gptel-menu :before #'my/gptel-inject-multiple-contexts-from-property)
+  (advice-add 'gptel-send :before #'my/gptel-inject-multiple-contexts-from-property)
+  ;; GUID: od202610-8f5a-496a-b2c4-a3d1f5b6c8f4
+  ;; ========================================================================
+  ;; 3. 【修正版】画像処理バックエンド（org-download）の構成
+  ;; ========================================================================
+  ;; GUID: od202612-win-safe-guard
+  (use-package org-download
+    :after org
+    :config
+    (message "[GUID: org-download-init-v20261231]")
+    (setq org-download-image-dir my-temporary-dir)
+    (let ((base-img-cmd (and (fboundp 'kf:get-clipboard-command-by-type)
+                             (kf:get-clipboard-command-by-type 'image))))
+      (cond
+       (base-img-cmd
+        (setq org-download-screenshot-method (concat base-img-cmd " > %s")))
+       ((executable-find "wl-paste")
+        (setq org-download-screenshot-method "wl-paste -t image/png > %s"))
+       ((executable-find "xclip")
+        (setq org-download-screenshot-method "xclip -selection clipboard -t image/png -o > %s"))
+       ((eq system-type 'windows-nt)
+        (setq org-download-screenshot-method
+              "powershell -command \"(Get-Clipboard -Format Image).Save('%s')\""))
+       (t
+        (message "警告：クリップボード画像コマンドが見つからないため org-download の取得方法をスキップしました。")))))
 
 #+end_src
 
@@ -3538,17 +3571,18 @@ sudo apt install -y libpoppler-glib-dev libpoppler-private-dev
 #+end_src
 
 #+begin_src elisp :tangle yes
-;; GUID: pd990d3e-9f1b-4d6a-8c2e-e3d4f5b6c8fa
-;; ========================================================================
-;; pdf-tools: DocView を完全に置き換える高精細アンチエイリアスPDF環境
-;; ========================================================================
-(use-package pdf-tools
-  :magic ("%PDF" . pdf-view-mode)
-  :config
-  ;; 起動時にバックエンド（epdfview）の自動ビルド・インストールを実行
-  (pdf-tools-install :no-query)
-  ;; ページめくりや表示を滑らかにするための基本設定
-  (setq pdf-view-continuous t))
+  ;; GUID: pd990d3e-9f1b-4d6a-8c2e-e3d4f5b6c8fa
+  ;; ========================================================================
+  ;; pdf-tools: DocView を完全に置き換える高精細アンチエイリアスPDF環境
+  ;; ========================================================================
+  (use-package pdf-tools
+    :unless (eq system-type 'windows-nt)
+    :magic ("%PDF" . pdf-view-mode)
+    :config
+    ;; 起動時にバックエンド（epdfview）の自動ビルド・インストールを実行
+    (pdf-tools-install :no-query)
+    ;; ページめくりや表示を滑らかにするための基本設定
+    (setq pdf-view-continuous t))
 #+end_src
 
 * emacs環境のクリーンナップ
@@ -3874,9 +3908,9 @@ mkdir -p ~/.local/bin
 cp src/standard/pasls ~/.local/bin/
 #+end_src
 
-#+RESULTS:
 
 ** libtree-sitter-pascal の独自ビルド
+**** UNIX family
 #+begin_src bash :tangle no :results output :file "./tree-sitter-pascal.log" :prologue "exec 2>&1"
 # 1. 作業用ディレクトリを作成してクローン
 mkdir -p ~/Documents/github/Isopod
@@ -3897,9 +3931,26 @@ mkdir -p ~/.emacs.d/tree-sitter
 cp libtree-sitter-pascal.so ~/.emacs.d/tree-sitter/
 #+end_src
 
-#+RESULTS:
-: fatal: destination path 'tree-sitter-pascal' already exists and is not an empty directory.
-: HEAD is now at 2fd40f4 Fix indentation
+**** Windows
+#+begin_src bash :tangle no :results output :file "./tree-sitter-pascal.log" :prologue "exec 2>&1"
+# 1. 作業用ディレクトリを作成してクローン
+mkdir -p ~/Documents/github/Isopod
+cd ~/Documents/github/Isopod
+HOST_NAME="github.com"
+REPO_PATH="Isopod/tree-sitter-pascal.git"
+git clone "https://${HOST_NAME}/${REPO_PATH}"
+cd tree-sitter-pascal
+
+# 2. pascal-ts-mode が想定している時期のコミットへチェックアウト
+git checkout 2fd40f477d3e2794af152618ccfac8d92eb72a66
+
+# 3. Cコンパイラで共有ライブラリ（libtree-sitter-pascal.so）を直接ビルド
+gcc -fPIC -shared -I src src/parser.c -o libtree-sitter-pascal.dll
+
+# 4. Emacs の tree-sitter ディレクトリへ配置（既存のものを上書き）
+mkdir -p ~/.emacs.d/tree-sitter
+cp libtree-sitter-pascal.dll ~/.emacs.d/tree-sitter/
+#+end_src
 
 ** 補足：もし jcfbase などのエラーが続けて出た場合
 リポジトリの公式ビルド手順（README）によると、pasls は以下のパッケージにも依存しています。
